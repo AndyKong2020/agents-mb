@@ -147,9 +147,11 @@ class Handler(BaseHTTPRequestHandler):
                 return {}
             payload = self.read_json()
             validate_payload(payload)
+            post = {'rank': rank, 'round': rnd, 'payload': payload}
+            if 'score' in payload['result']:
+                post['score'] = payload['result']['score']
             try:
-                pb.api('POST', POSTS, {'rank': rank, 'round': rnd, 'payload': payload,
-                                       'score': payload['result']['score']}, token=token)
+                pb.api('POST', POSTS, post, token=token)
             except Failure as exc:
                 if exc.status != 400:
                     raise
@@ -175,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
         if rank is None:
             path = 'collections/leaders_' + direction + '/records'
             score_order = '-score' if direction == 'max' else 'score'
-            params = {'sort': f'-meets_gate,{score_order},rank'}
+            params = {'sort': f'score_group,{score_order},rank'}
         else:
             path = POSTS
             params = {'sort': '-created,-id', 'filter': f'rank = {rank}'}
@@ -193,11 +195,13 @@ class Handler(BaseHTTPRequestHandler):
             page += 1
             skip = 0
         if rank is None:
-            rows = [dict(position=i, rank=item['rank'], score=item['score'], round=item['round'],
+            rows = [dict(position=i, rank=item['rank'], round=item['round'],
+                         score=item['payload']['result'].get('score'),
                          qualified=item['payload']['result'].get('qualified'))
                     for i, item in enumerate(items, offset + 1)]
         else:
-            rows = [dict(round=item['round'], plans=item['payload']['plans'], score=item['score'],
+            rows = [dict(round=item['round'], plans=item['payload']['plans'],
+                         score=item['payload']['result'].get('score'),
                          summary=item['payload']['result']['summary']) for item in items]
         response = {'items': rows}
         if rows and offset + len(rows) < batch['totalItems']:

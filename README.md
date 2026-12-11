@@ -21,15 +21,19 @@ git archive --format=tar.gz -o dist/mb-client.tar.gz HEAD -- mb payload.py sync_
 | `MB_CACHE_DIR` | 接收同步文件的目录，默认 `/board-cache`，与共享目录互不包含 |
 
 ```sh
-mb publish r1 --json '{"plans":["A"],"scenario":"sample","change":"A","result":{"score":1,"summary":"sample"}}'
+mb publish debug --json '{"plans":["A"],"scenario":"调试","change":"调整缓存","result":{"qualified":false,"summary":"已复现并定位缓存偏差"}}'
+mb publish r1 --json '{"plans":["A"],"scenario":"基准测试","change":"调整缓存","result":{"qualified":true,"score":1,"summary":"通过验证"}}'
 mb rank --limit 3
+mb posts 1
 mb posts 1 r1
 mb retract r1
 ```
 
 `publish` 先同步整个 `MB_WORKSPACE`，再创建发布记录。`paths` 是记录引用的相对路径。`--json -` 从标准输入读取。撤销只移除发布记录，已同步的文件仍可读取。
 
-`result.score` 是排名分数。可选的 `result.qualified` 为 `true` 时优先排序。服务先选出各 rank 的最佳记录，再按同一规则排列各 rank。分数比较方向由服务端的 `MB_DIRECTION` 设置。
+新发布的记录必须填写布尔值 `result.qualified`。经验帖可以省略 `result.score`，填写时必须是有限数值，`0` 是有效分数。`mb posts <rank>` 列出该 rank 的成绩和经验帖，`mb posts <rank> <round>` 返回原始记录。榜单和帖子列表对无分记录显示 `"score": null`。
+
+服务先为每个 rank 选一条代表记录，再按同一规则跨 rank 排名。优先顺序是有分且 `qualified=true`、有分且 `qualified=false`、无分。有分的历史记录如缺少 `qualified`，按第二组排序。各有分组按服务端的 `MB_DIRECTION` 比较分数。组内同分或均无分时，同一 rank 内按 `round` 升序，跨 rank 按 `rank` 升序。
 
 ```sh
 mb sync push
