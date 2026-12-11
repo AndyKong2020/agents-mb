@@ -36,9 +36,12 @@ def wait_ready(url):
     raise RuntimeError("mb service did not become ready")
 
 
-def payload(score):
+def payload(score=None, qualified=True):
+    result = {"qualified": qualified, "summary": "review passed"}
+    if score is not None:
+        result["score"] = score
     return {"plans": ["Plan-A"], "scenario": "test", "change": "candidate A",
-            "result": {"score": score, "summary": "review passed"}}
+            "result": result}
 
 
 class BoardIntegration(unittest.TestCase):
@@ -89,11 +92,8 @@ class BoardIntegration(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, proc.stdout)
         return json.loads(proc.stdout) if proc.stdout.strip() else None
 
-    def publish(self, rank, rnd, score, qualified=None):
-        record = payload(score)
-        if qualified is not None:
-            record["result"]["qualified"] = qualified
-        return self.mb(rank, "publish", rnd, "--json", json.dumps(record))
+    def publish(self, rank, rnd, score=None, qualified=True):
+        return self.mb(rank, "publish", rnd, "--json", json.dumps(payload(score, qualified)))
 
     def test_publication_lifecycle(self):
         self.assertEqual(self.mb(1, "rank")["items"], [])
@@ -106,7 +106,7 @@ class BoardIntegration(unittest.TestCase):
         self.publish(2, "r1", 100)
         page = self.mb(2, "rank", "--limit", "1")
         self.assertEqual(page["items"], [{"position": 1, "rank": 1, "score": 110, "round": "r2",
-                                          "qualified": None}])
+                                          "qualified": True}])
         tail = self.mb(2, "rank", "--limit", "1", "--cursor", page["next_cursor"])
         self.assertEqual(tail["items"][0]["rank"], 2)
         self.assertFalse(tail.get("next_cursor"))
@@ -190,6 +190,25 @@ class BoardIntegration(unittest.TestCase):
         self.assertEqual([r["rank"] for r in partial if "error" in r], [11])
         self.assertEqual((dest / "1/rank.txt").read_text(), "updated")
 
+    def test_invalid_result(self):
+        login = json.dumps({"rank": 1, "password": self.accounts["1"]}).encode()
+        with urlopen(Request(self.url + "/login", data=login)) as response:
+            token = json.load(response)["token"]
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+        for fields in ({"score": 0}, {"qualified": 1}, {"qualified": None},
+                       {"qualified": True, "score": None}, {"qualified": True, "score": False},
+                       {"qualified": True, "score": "0"}, {"qualified": True, "score": float("inf")}):
+            with self.subTest(fields=fields):
+                record = payload()
+                record["result"] = dict(fields, summary="test")
+                body = json.dumps(record)
+                self.mb(1, "publish", "bad", "--json", body, ok=False)
+                req = Request(self.url + "/posts/bad", data=body.encode(), headers=headers)
+                with self.assertRaises(HTTPError) as err:
+                    urlopen(req)
+                self.assertEqual(err.exception.code, 400)
+                err.exception.close()
+
     def test_qualified_rank(self):
         self.publish(1, "r1", 6000, False)
         self.publish(1, "r2", 4200, True)
@@ -197,17 +216,37 @@ class BoardIntegration(unittest.TestCase):
         self.publish(2, "r1", 4500, True)
         self.publish(3, "r1", 6500, False)
         self.publish(3, "r2", 3000, False)
-        self.publish(4, "r1", 7000)
+        # Seed the old payload through PocketBase, bypassing the new publish contract.
+        legacy = payload(7000)
+        del legacy["result"]["qualified"]
+        docker("exec", self.container, "python3", "-c",
+               "import json, sys\nfrom server import PocketBase, POSTS, credentials\n"
+               "pb = PocketBase(8091)\ntoken = pb.login('experiments', *credentials(4, sys.argv[1]))\n"
+               "pb.api('POST', POSTS, json.loads(sys.argv[2]), token=token)",
+               self.accounts["4"], json.dumps(dict(rank=4, round="r1", score=7000, payload=legacy)))
+        self.assertEqual(self.mb(1, "posts", "4", "r1"), dict(legacy, rank=4, round="r1"))
+        self.publish(5, "zero", 0, False)
+        self.publish(5, "debug", qualified=True)
+        self.publish(6, "b", qualified=True)
+        self.publish(6, "a", qualified=False)
+        self.publish(7, "debug", qualified=True)
         first = self.mb(1, "rank", "--limit", "3")
         last = self.mb(1, "rank", "--cursor", first["next_cursor"])
         self.assertEqual([(r["rank"], r["round"], r["score"], r["qualified"])
                           for r in first["items"] + last["items"]],
                          [(2, "r1", 4500, True), (1, "r2", 4200, True),
-                          (4, "r1", 7000, None), (3, "r1", 6500, False)])
+                          (4, "r1", 7000, None), (3, "r1", 6500, False), (5, "zero", 0, False),
+                          (6, "a", None, False), (7, "debug", None, True)])
+        posts = self.mb(1, "posts", "5")["items"]
+        self.assertEqual([(r["round"], r["score"]) for r in posts], [("debug", None), ("zero", 0)])
+        self.assertEqual(self.mb(1, "posts", "5", "debug"), dict(payload(), rank=5, round="debug"))
+        self.assertEqual(self.mb(1, "posts", "5", "zero")["result"]["score"], 0)
         self.mb(1, "retract", "r2")
         self.assertEqual(self.mb(1, "rank")["items"][1]["round"], "r3")
         self.mb(1, "retract", "r3")
-        self.assertEqual(self.mb(1, "rank")["items"][-1]["score"], 6000)
+        self.assertEqual(self.mb(1, "rank")["items"][3]["score"], 6000)
+        self.mb(5, "retract", "zero")
+        self.assertEqual(self.mb(1, "rank")["items"][4]["round"], "debug")
 
     def test_direction_min(self):
         self.publish(1, "r1", 5, True)
@@ -216,7 +255,12 @@ class BoardIntegration(unittest.TestCase):
         self.publish(2, "r1", 10, True)
         self.publish(3, "r1", 2, False)
         self.publish(4, "r1", 3, False)
-        self.assertEqual([r["score"] for r in self.mb(1, "rank")["items"]], [5, 10, 2, 3])
+        self.publish(1, "debug", qualified=True)
+        self.publish(3, "debug", qualified=True)
+        self.publish(5, "debug", qualified=False)
+        self.publish(6, "zero", 0, False)
+        self.assertEqual([(r["rank"], r["score"]) for r in self.mb(1, "rank")["items"]],
+                         [(1, 5), (2, 10), (6, 0), (3, 2), (4, 3), (5, None)])
 
     def test_concurrent_retry_of_one_publication(self):
         with concurrent.futures.ThreadPoolExecutor(4) as pool:

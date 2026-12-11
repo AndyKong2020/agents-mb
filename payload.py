@@ -17,9 +17,9 @@ def validate_payload(payload):
     if not isinstance(result, dict) or not isinstance(result.get("summary"), str):
         raise ValueError("result.summary must be a string")
     score = result.get("score")
-    if type(score) not in (float, int) or not math.isfinite(score):
+    if "score" in result and (type(score) not in (float, int) or not math.isfinite(score)):
         raise ValueError("result.score must be a finite number")
-    if "qualified" in result and not isinstance(result["qualified"], bool):
+    if not isinstance(result.get("qualified"), bool):
         raise ValueError("result.qualified must be a boolean")
     paths = payload.get("paths", [])
     if not isinstance(paths, list) or not all(
